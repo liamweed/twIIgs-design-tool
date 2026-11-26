@@ -621,6 +621,7 @@ body {
   width: 36px; height: 36px; border-radius: 50%;
   border: 3px solid transparent;
   transition: border-color 0.12s, transform 0.12s;
+  position: relative;            /* anchor for the mobile low-stock dot */
 }
 .cpick.active .cpick-circle { border-color: var(--ink); transform: scale(1.12); }
 .cpick-name {
@@ -629,6 +630,13 @@ body {
   color: var(--lite); text-align: center; max-width: 40px; line-height: 1.1;
 }
 .cpick.active .cpick-name { color: var(--ink); }
+/* Low-stock note under the colour name (desktop). Driven by inventoryStatus;
+   see isColorLow(). Hidden on mobile, where a corner dot is used instead. */
+.cpick-low {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.5rem; font-weight: 600; letter-spacing: 0.02em;
+  color: #c0392b; text-align: center; line-height: 1.1; margin-top: 1px;
+}
 
 /* ── Unlock toggle ── */
 .ctrl-toggles {
@@ -1274,6 +1282,15 @@ body {
     text-overflow: clip;
     text-align: center;
   }
+  /* Mobile: names are tight, so drop the "(low stock)" text and mark low-stock
+     colours with a small red dot in the top-right of the circle instead. The
+     thin white ring keeps it visible against dark/red swatches. */
+  .cpick-low { display: none; }
+  .cpick.is-low .cpick-circle::after {
+    content: ''; position: absolute; top: 1px; right: 1px;
+    width: 5px; height: 5px; border-radius: 50%;
+    background: #c0392b; box-shadow: 0 0 0 1px #fff;
+  }
 
   /* ── Item 7: slot mode — compact colour-only swatches (no labels) in a row
      above the picker, so both the swatches and the picker stay visible ── */
@@ -1412,6 +1429,7 @@ body {
   border-radius: 50%;
   border: 1px solid rgba(0,0,0,0.08);
   transition: transform 0.12s, box-shadow 0.12s;
+  position: relative;            /* anchor for the mobile low-stock dot */
 }
 .cp-swatch.selected .cp-swatch-circle { transform: scale(1.06); }
 .cp-swatch-name {
@@ -1420,6 +1438,20 @@ body {
   color: var(--lite); text-align: center; line-height: 1.1; max-width: 64px;
 }
 .cp-swatch.selected .cp-swatch-name { color: var(--ink); }
+/* Low-stock note under the colour name (desktop); mirrors .cpick-low. */
+.cp-swatch-low {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.5rem; font-weight: 600; letter-spacing: 0.02em;
+  color: #c0392b; text-align: center; line-height: 1.1;
+}
+@media (max-width: 739px) {
+  .cp-swatch-low { display: none; }
+  .cp-swatch.is-low .cp-swatch-circle::after {
+    content: ''; position: absolute; top: 1px; right: 1px;
+    width: 5px; height: 5px; border-radius: 50%;
+    background: #c0392b; box-shadow: 0 0 0 1px #fff;
+  }
+}
 
 /* BOTTOM — palette slots + Next button. Content-sized with tight padding/gaps so
    the section stays compact; the color grid above takes the freed space. Slot,
@@ -3169,9 +3201,11 @@ function renderCPGrid() {
     // 3px ring in the swatch's own color; box-shadow keeps it within the element
     // bounds so it never bleeds into the color name below.
     const ring = sel ? `box-shadow:0 0 0 3px ${c.hex};` : '';
-    return `<div class="cp-swatch${sel?' selected':''}" onclick="cpToggleColor('${c.hex}')">
+    const low = isColorLow(c.name);
+    return `<div class="cp-swatch${sel?' selected':''}${low?' is-low':''}" onclick="cpToggleColor('${c.hex}')">
       <div class="cp-swatch-circle" style="background:${c.hex};${ring}"></div>
       <div class="cp-swatch-name">${c.name}</div>
+      ${low ? '<div class="cp-swatch-low">(low stock)</div>' : ''}
     </div>`;
   }).join('');
 }
@@ -3548,9 +3582,11 @@ function buildColorPicker() {
   const cpick = c => {
     const border = c.hex==='#FFFFFF' ? 'border-color:rgba(0,0,0,0.15);' : '';
     const isActive = S.activeColor && S.activeColor.toLowerCase()===c.hex.toLowerCase();
-    return `<div class="cpick${isActive?' active':''}" onclick="selectColor('${c.hex}','${c.name}')">
+    const low = isColorLow(c.name);
+    return `<div class="cpick${isActive?' active':''}${low?' is-low':''}" onclick="selectColor('${c.hex}','${c.name}')">
       <div class="cpick-circle" style="background:${c.hex};${border}"></div>
       <div class="cpick-name">${c.name}</div>
+      ${low ? '<div class="cpick-low">(low stock)</div>' : ''}
     </div>`;
   };
   if (allColors) {
@@ -4697,10 +4733,34 @@ async function fetchInventory() {
         caps:   cols[3].trim()           // D: Cap Status
       };
     });
+    // Fresh stock data: repaint any mounted colour picker so low-stock
+    // indicators reflect current status (initial load + every 5-min refresh).
+    refreshStockIndicators();
   } catch(e) {
     console.log('Inventory fetch failed silently', e);
     // Fail silently — tool works normally if sheet unreachable
   }
+}
+
+/* A colour is "low" when ANY of its three part types (rings/ledges/caps) is LOW
+   or OUT — both treated the same for the picker indicator. Name match is trimmed
+   and case-insensitive so minor sheet typos don't silently drop the flag. This
+   is picker-only; the checkout warning keeps its own exact per-part logic. */
+function isColorLow(name) {
+  if (!name) return false;
+  const want = name.trim().toLowerCase();
+  const key = Object.keys(inventoryStatus).find(k => k.trim().toLowerCase() === want);
+  if (!key) return false;
+  const s = inventoryStatus[key];
+  return ['rings','ledges','caps'].some(p => s[p] === 'LOW' || s[p] === 'OUT');
+}
+
+/* Rebuild whichever colour pickers are currently in the DOM. Called whenever
+   inventoryStatus changes; both builders only rewrite innerHTML and preserve
+   selection state, so a background refresh is non-disruptive. */
+function refreshStockIndicators() {
+  if (document.getElementById('color-picker-row') && typeof buildColorPicker === 'function') buildColorPicker();
+  if (document.getElementById('cp-color-grid')    && typeof renderCPGrid     === 'function') renderCPGrid();
 }
 
 // Call on page load, then refresh every 5 minutes.
