@@ -153,6 +153,45 @@ body {
   z-index: 99;
 }
 
+/* ── Holiday shipping message (date-based, see HOLIDAY_SHIPPING in JS) ──
+   Two renderings share the same content:
+   • .holiday-ship--desktop — a small line below the order / checkout buttons,
+     shown only ≥740px. Full-width so it wraps onto its own line under them.
+   • .holiday-ship-bar — a thin bar injected below each nav, shown only ≤739px.
+   Both are hidden (display:none, no leftover space) whenever there's no
+   message to show, i.e. outside the configured date window. */
+.holiday-ship--desktop {
+  display: none;                 /* desktop-only — enabled ≥740px below */
+  flex-basis: 100%; width: 100%;
+  margin-top: 3px; text-align: center;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.62rem; font-weight: 600;
+  letter-spacing: 0.02em; line-height: 1.35;
+  color: var(--mid);
+}
+@media (min-width: 740px) {
+  .holiday-ship--desktop:not([hidden]) { display: block; }
+}
+.holiday-ship-bar {
+  display: none;                 /* mobile-only — enabled ≤739px below */
+  width: 100%; flex-shrink: 0;
+  padding: 5px 12px; text-align: center;
+  background: var(--card);
+  border-bottom: 1.5px solid rgba(0,0,0,0.07);
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.6rem; font-weight: 600;
+  letter-spacing: 0.02em; line-height: 1.3;
+  color: var(--ink);
+  z-index: 99;
+}
+@media (max-width: 739px) {
+  .holiday-ship-bar:not([hidden]) { display: block; }
+}
+.holiday-ship--desktop a,
+.holiday-ship-bar a {
+  color: var(--accent); font-weight: 700; text-decoration: underline;
+}
+
 /* ── Buttons ── */
 .btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -889,7 +928,7 @@ body {
 
 /* ── Action bar (Order / Save / Share) ── */
 .cust-action-bar {
-  display: flex; gap: 6px; padding: 8px 10px;
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
   padding-bottom: calc(8px + var(--safe-b));
   border-top: 1.5px solid rgba(0,0,0,0.07); flex-shrink: 0;
   background: var(--bg);
@@ -1698,7 +1737,7 @@ body {
    scrolling card body). Stacked on mobile, side-by-side on desktop:
    "Add to cart and browse apparel" left, "Continue to checkout →" right. */
 .cart-actions {
-  display: flex; flex-direction: column; gap: 8px;
+  display: flex; flex-direction: column; flex-wrap: wrap; gap: 8px;
   flex-shrink: 0;
   padding: 10px 12px;
   padding-bottom: calc(10px + var(--safe-b));
@@ -2015,6 +2054,7 @@ body {
       <div class="cust-action-bar">
         <button class="btn ghost share" onclick="openShareOptions()">Save/Share</button>
         <button class="btn accent order" onclick="doOrder()">Add to basket →</button>
+        <div class="holiday-ship holiday-ship--desktop" id="holiday-cust" hidden></div>
       </div>
     </div>
   </div>
@@ -2038,7 +2078,7 @@ body {
   <div class="cart-actions" id="cart-actions">
     <button class="btn ghost cart-add-mobile" onclick="cartAddAnother()">Add another pair</button>
     <button class="btn ghost cart-save" onclick="openBasketSaveOptions()">Save your designs</button>
-    <button class="btn accent cart-checkout" onclick="cartCheckout(this)" style="flex-direction: column; white-space: normal;">Continue to checkout →<p style="
+    <button class="btn accent cart-checkout" onclick="cartCheckout(this)" style="flex-direction: column; white-space: normal;">Continue to checkout →<p id="ships-note" style="
   display: block;
   width: 100%;
   font-family: 'Plus Jakarta Sans', sans-serif;
@@ -2049,6 +2089,7 @@ body {
   letter-spacing: 0.05em;
   text-transform: uppercase;
 ">Ships within 2 weeks of order</p></button>
+    <div class="holiday-ship holiday-ship--desktop" id="holiday-cart" hidden></div>
   </div>
 </div>
 
@@ -2177,6 +2218,87 @@ body {
 
 <script>
 'use strict';
+
+/* ══════════════════════════════════════════════════
+   HOLIDAY SHIPPING MESSAGE — EDIT HERE
+   A small date-based note shown near the "Add to basket" / "Continue to
+   checkout" buttons (and in a thin top bar on mobile).
+   All dates are evaluated against MOUNTAIN time (MST, UTC-7), NOT the
+   visitor's local timezone — so everyone sees the same message based on MST.
+   ══════════════════════════════════════════════════ */
+const HOLIDAY_SHIPPING = {
+  // Gift-card product the words "gift card" link to.
+  giftCardUrl: 'https://shop.twiigs.co/products/gift-a-pair-of-custom-twiigs-poles',
+
+  // Window boundaries — {month: 1-12, day}. All inclusive, evaluated in MST.
+  seasonStart: { month: 11, day: 24 },  // first day the message appears
+  orderByEnd:  { month: 12, day: 14 },  // last day of the "order by" message (Dec 14 11:59pm MST)
+  giftCardEnd: { month: 12, day: 25 },  // last day of the gift-card message (Dec 25 11:59pm MST)
+  //                                       → after Dec 25: nothing is shown
+
+  // Messages. In giftCardMsg, the placeholder {giftCard} becomes a link
+  // (text "gift card") pointing at giftCardUrl.
+  orderByMsg:  'Order by Dec 14 to get it by Christmas.',
+  giftCardMsg: 'Too late to ship for Christmas? Give a {giftCard} and they can design their own.'
+};
+
+/* Returns 'orderby' | 'giftcard' | null for the current MST (UTC-7) date. */
+function holidayShippingState() {
+  const c = HOLIDAY_SHIPPING;
+  // Current MST wall-clock regardless of the visitor's timezone: start from the
+  // UTC epoch (timezone-agnostic), shift back 7h, then read the UTC parts.
+  const mst = new Date(Date.now() - 7 * 60 * 60 * 1000);
+  const md  = (mst.getUTCMonth() + 1) * 100 + mst.getUTCDate();  // e.g. Dec 14 → 1214
+  const key = p => p.month * 100 + p.day;
+  if (md <  key(c.seasonStart)) return null;        // before the season starts
+  if (md <= key(c.orderByEnd))  return 'orderby';   // through Dec 14
+  if (md <= key(c.giftCardEnd)) return 'giftcard';  // Dec 15–25
+  return null;                                      // after Dec 25 → nothing
+}
+
+/* Fill `el` with today's holiday message, or hide it entirely (the [hidden]
+   attribute → display:none, so it occupies no space and leaves no gap). */
+function renderHolidayShipping(el) {
+  if (!el) return;
+  const state = holidayShippingState();
+  if (!state) { el.hidden = true; el.textContent = ''; return; }
+  el.textContent = '';
+  if (state === 'orderby') {
+    el.textContent = HOLIDAY_SHIPPING.orderByMsg;
+  } else {
+    // Gift-card message: split on {giftCard} and link those words.
+    const parts = HOLIDAY_SHIPPING.giftCardMsg.split('{giftCard}');
+    el.appendChild(document.createTextNode(parts[0]));
+    const a = document.createElement('a');
+    a.href = HOLIDAY_SHIPPING.giftCardUrl;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = 'gift card';
+    el.appendChild(a);
+    el.appendChild(document.createTextNode(parts.slice(1).join('{giftCard}')));
+  }
+  el.hidden = false;
+}
+
+/* Inject the mobile top bar below each screen's nav (mirrors the regrip
+   banner), then fill every holiday element for today's MST date. */
+function initHolidayShipping() {
+  document.querySelectorAll('.nav').forEach(nav => {
+    const bar = document.createElement('div');
+    bar.className = 'holiday-ship-bar';
+    bar.hidden = true;
+    nav.insertAdjacentElement('afterend', bar);
+  });
+  document.querySelectorAll('.holiday-ship, .holiday-ship-bar').forEach(renderHolidayShipping);
+  // While a holiday message is showing, hide the checkout button's "Ships within
+  // 2 weeks" sub-line so there aren't two stacked timing notes. It returns once
+  // the holiday window ends.
+  const shipsNote = document.getElementById('ships-note');
+  if (shipsNote) shipsNote.style.display = holidayShippingState() ? 'none' : 'block';
+  // The customiser's mobile stage height must now account for the bar.
+  setPolesStageHeight();
+}
+
 /* ══════════════════════════════════════════════════
    SVG RING BUILDERS
    ══════════════════════════════════════════════════ */
@@ -5398,7 +5520,10 @@ function setPolesStageHeight() {
   if (!nav || !controls) return;
   const navH = nav.getBoundingClientRect().height;
   const controlsH = controls.getBoundingClientRect().height;
-  const available = window.innerHeight - navH - controlsH;
+  // The holiday bar (when shown) sits below the nav and must be subtracted too.
+  const bar = document.querySelector('#s-cust .holiday-ship-bar');
+  const barH = (bar && bar.offsetParent !== null) ? bar.getBoundingClientRect().height : 0;
+  const available = window.innerHeight - navH - controlsH - barH;
   stage.style.height = available + 'px';
   stage.style.flex = 'none';
 }
@@ -5479,6 +5604,7 @@ window._learnq.push(['track', 'Tool Opened', {
   timestamp: new Date().toISOString()
 }]);
 applyRegripMode();       // ?regrip=true → banner + Kit labels (no-op otherwise)
+initHolidayShipping();   // date-based holiday shipping message (MST) near order/checkout
 lockLandingHeight();     // mobile: pin #s-land to the visual viewport before first paint (Fix 1)
 initLanding();
 decodeBasket();          // restore a full basket from a ?basket= link (opens the cart)
