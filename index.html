@@ -5015,13 +5015,41 @@ function pairInventoryAttr(pair) {
           poleInventoryString(pair.p2Colors, bigSet)].join(' | ');
 }
 
+/* Empty the server-side Shopify cart — both line items AND note-attributes
+   (Design URL / Special Requests / Pair|Kit N Inventory) — before building a new
+   order, so a previous flow's leftovers can't merge into it. Shopify merges cart
+   attributes rather than replacing them, so a stale "SURPRISE ME!" or inventory
+   string would otherwise ride along on the next order.
+   design.twiigs.co → shop.twiigs.co is same-site, so the cart cookie is sent;
+   no-cors because we only need the requests to land, not to read the replies.
+   clear.js empties the line items; update.js blanks the attributes (clear.js
+   leaves them). Always resolves — an order is never blocked by a clear hiccup. */
+function clearShopifyCart() {
+  const base = 'https://shop.twiigs.co';
+  const opts = { method: 'POST', credentials: 'include', mode: 'no-cors' };
+  const body = new URLSearchParams();
+  body.set('attributes[Design URL]', '');
+  body.set('attributes[Special Requests]', '');
+  for (let i = 1; i <= CART_MAX; i++) {
+    body.set(`attributes[Pair ${i} Inventory]`, '');
+    body.set(`attributes[Kit ${i} Inventory]`, '');
+  }
+  return Promise.all([
+    fetch(`${base}/cart/clear.js`, opts).catch(() => {}),
+    fetch(`${base}/cart/update.js`, { ...opts, body }).catch(() => {})
+  ]).catch(() => {});
+}
+
 /* Add all cart pairs to Shopify via a hidden form POST to /cart/add.
    A top-level form navigation isn't subject to CORS (unlike a fetch), so this
    sidesteps the cross-origin failure. Each pair carries its own line-item
    properties — the distinct "Design URL" keeps every pair as its own line item
    instead of merging into one, and each URL shows on the line in Shopify admin.
-   `target` selects the tab: '_self' redirects here, '_blank' opens a new tab. */
-function submitShopifyCartForm(pairs, target) {
+   `target` selects the tab: '_self' redirects here, '_blank' opens a new tab.
+   Clears any leftover Shopify cart first (see clearShopifyCart) so a prior
+   Surprise Me / design order can't merge into this one. */
+async function submitShopifyCartForm(pairs, target) {
+  await clearShopifyCart();
   const form = document.createElement('form');
   form.method = 'POST';
   form.action = 'https://shop.twiigs.co/cart/add';
@@ -5174,41 +5202,36 @@ function renderCart() {
     </div>`;
   });
 }
-function doMysteryOrder() {
-  // Re-grip mode: add the re-grip kit variant via a form POST to /cart/add so it
-  // lands on the Shopify cart page (not checkout), carrying the surprise-me note.
-  if (isRegrip) {
-    const comment = document.getElementById('mystery-comment')?.value || '';
-    const form = document.createElement('form');
-    form.method = 'POST';
-    form.action = 'https://shop.twiigs.co/cart/add';
-    form.target = '_self';
-    form.style.display = 'none';
-    const fields = {
-      'items[0][id]':                          SHOPIFY_REGRIP_VARIANT_ID,
-      'items[0][quantity]':                    1,
-      'items[0][properties][Design URL]':      'SURPRISE ME!',
-      'items[0][properties][Special Requests]': comment
-    };
-    Object.entries(fields).forEach(([name, value]) => {
-      const input = document.createElement('input');
-      input.type  = 'hidden';
-      input.name  = name;
-      input.value = value;
-      form.appendChild(input);
-    });
-    document.body.appendChild(form);
-    form.submit();
-    return;
-  }
-
-  const comment = document.getElementById('mystery-comment')?.value || '';
-  const url = 'https://shop.twiigs.co/cart/53838800650424:1?' +
-    new URLSearchParams({
-      'attributes[Design URL]': 'SURPRISE ME!',
-      'attributes[Special Requests]': comment
-    }).toString();
-  window.open(url, '_blank');
+async function doMysteryOrder() {
+  // Add the (poles or re-grip) variant via a form POST to /cart/add in the SAME
+  // tab so it lands on the Shopify cart page (not checkout) and doesn't leave the
+  // design tool live to append a second, conflicting order. The surprise-me
+  // marker and note ride as LINE-ITEM properties — the same scope the design flow
+  // uses for Design URL — so a real design link and "SURPRISE ME!" can never
+  // coexist on one order. Clear any leftover Shopify cart first.
+  const comment   = document.getElementById('mystery-comment')?.value || '';
+  const variantId = isRegrip ? SHOPIFY_REGRIP_VARIANT_ID : SHOPIFY_VARIANT_ID;
+  await clearShopifyCart();
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = 'https://shop.twiigs.co/cart/add';
+  form.target = '_self';
+  form.style.display = 'none';
+  const fields = {
+    'items[0][id]':                           variantId,
+    'items[0][quantity]':                     1,
+    'items[0][properties][Design URL]':       'SURPRISE ME!',
+    'items[0][properties][Special Requests]': comment
+  };
+  Object.entries(fields).forEach(([name, value]) => {
+    const input = document.createElement('input');
+    input.type  = 'hidden';
+    input.name  = name;
+    input.value = value;
+    form.appendChild(input);
+  });
+  document.body.appendChild(form);
+  form.submit();
 }
 /* Which flow the save overlay is serving: 'design' (single design, from the
    customiser) or 'basket' (whole basket, from the cart Save button). */
